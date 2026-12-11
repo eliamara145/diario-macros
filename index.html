@@ -264,7 +264,7 @@ function sumN(list){
 }
 function dayTotals(day){return sumN((day&&day.entries)||[])}
 function hasIntake(day){return !!(day && day.entries && day.entries.length)}
-function hasGet(day){return !!(day && day.gastoTotal>0)}
+function hasGet(day){return !!(day && day.gastoTotal>0 && !day.gastoParcial)}
 
 function actDuration(a){
   if(a.durationMin>0) return a.durationMin;
@@ -351,10 +351,11 @@ function estimateGET(ctx, date, cat){
   if(hasGet(day)) return {value:day.gastoTotal, src:"gasto total informado (Garmin/dispositivo)", measured:true};
   const sims=[];
   for(let i=1;i<=28;i++){const dd=ctx.days[addDays(date,-i)]; if(hasGet(dd) && dayCategory(dd)===cat) sims.push(dd.gastoTotal)}
-  if(sims.length>=2) return {value:sum(sims)/sims.length, src:"média de "+sims.length+" dias parecidos com gasto informado (estimado)", measured:false};
+  if(sims.length>=2){const v=sum(sims)/sims.length; if(day && day.gastoParcial && day.gastoTotal>v) return {value:day.gastoTotal, src:"gasto parcial do Garmin até agora (o dia ainda não terminou)", measured:false}; return {value:v, src:"média de "+sims.length+" dias parecidos com gasto informado (estimado)", measured:false}}
   const t=tmbFor(ctx.profile,date);
-  if(t) return {value:t.value*CAT[cat].pal, src:"TMB "+Math.round(t.value)+" × fator "+CAT[cat].pal.toString().replace(".",",")+" (estimado; informe o Garmin para precisão)", measured:false};
-  return null;
+  const est=t?{value:t.value*CAT[cat].pal, src:"TMB "+Math.round(t.value)+" × fator "+CAT[cat].pal.toString().replace(".",",")+" (estimado; informe o Garmin para precisão)", measured:false}:null;
+  if(day && day.gastoParcial && day.gastoTotal>(est?est.value:0)) return {value:day.gastoTotal, src:"gasto parcial do Garmin até agora (o dia ainda não terminou)", measured:false};
+  return est;
 }
 function goalFlags(profile){
   const g=new Set([...(((profile||{}).goals||{}).short||[]),...(((profile||{}).goals||{}).medium||[])]);
@@ -689,7 +690,8 @@ function balancePanel(day,t,tmb,date){
   const has=get>0;
   const bal=has?t.kcal-get:null;
   const cls=!has?"none":bal<0?"def":"sup";
-  const label=!has?"Informe o gasto total do dia":bal<0?"de déficit no dia":bal>0?"de superávit no dia":"em equilíbrio";
+  const partial=has&&!!day.gastoParcial;
+  const label=!has?"Informe o gasto total do dia":partial?(bal<0?"de déficit até agora (parcial)":"de superávit até agora (parcial)"):bal<0?"de déficit no dia":bal>0?"de superávit no dia":"em equilíbrio";
   const wkStart=weekStart(date), wkEnd=addDays(wkStart,6);
   const win=energyWindow(S.days,wkEnd,7);
   let h='<section class="panel balance" aria-label="Saldo energético do dia"><div class="bal-top"><div>';
@@ -703,7 +705,9 @@ function balancePanel(day,t,tmb,date){
     h+='<span class="tick" style="left:3%">−1.200</span><span class="tick" style="left:25%">−600</span><span class="tick" style="left:75%">+600</span><span class="tick" style="left:97%">+1.200</span></div>';
   }
   h+='<div class="bal-rows"><div class="kv"><div class="k">Calorias consumidas</div><div class="v">'+fmtN(t.kcal)+' kcal</div></div>';
-  h+='<div class="kv"><div class="k">Gasto total do dia</div><div class="v">'+(has?fmtN(get)+" kcal":"—")+' <button class="btn ghost sm" data-act="edit-get">'+(has?"Editar":"Informar")+'</button></div></div></div>';
+  const gk=ONLINE&&gGet().key;
+  h+='<div class="kv"><div class="k">Gasto total do dia'+(day.gastoAuto?(partial?" · Garmin, até "+esc(hhmm(day.gastoAt)):" · Garmin"):"")+'</div><div class="v">'+(has?fmtN(get)+" kcal":"—")+' <button class="btn ghost sm" data-act="edit-get">'+(has?"Editar":"Informar")+'</button>'+(gk?'<button class="btn ghost sm" data-act="garmin-sync"'+(G_SYNCING?" disabled":"")+'>'+(G_SYNCING?"Atualizando…":"Atualizar do Garmin")+'</button>':'')+'</div></div></div>';
+  if(partial) h+='<p class="note">O dia ainda não terminou: o gasto do Garmin cresce ao longo do dia. O saldo parcial não entra no acumulado da semana, e a recomendação usa a estimativa do dia inteiro.</p>';
   h+='<p class="note">Saldo = consumidas − gasto total. O gasto total do Garmin já inclui a TMB e os exercícios, por isso o app não soma as calorias dos treinos de novo. ';
   h+=tmb?'TMB de referência: '+fmtN(tmb.value)+' kcal ('+esc(tmb.src)+'); ela não entra no saldo.':'Cadastre sua TMB no Perfil para referência.';
   h+='</p></section>';
@@ -755,7 +759,10 @@ function actDetail(a){
   if(a.durationMin>0) p.push(fmtN(a.durationMin)+" min");
   if(a.zone) p.push(a.zone);
   if(a.intensity) p.push("intensidade "+a.intensity);
+  if(a.hr) p.push("FC média "+a.hr+" bpm");
+  if(a.kcalRelogio) p.push(a.kcalRelogio+" kcal no relógio (já incluídas no gasto total)");
   if(a.notes) p.push(a.notes);
+  if(a.source==="garmin") p.push("importado do Garmin");
   return p.join(", ")||"Sem detalhes";
 }
 function mealsPanel(day){
@@ -992,6 +999,7 @@ function viewDados(){
   else h+='<p>Salvos neste navegador. Eles não aparecem em outros dispositivos; use a exportação para levar seus dados.</p>';
   h+='<p class="small muted">'+nFoods+' alimentos · '+nDays+' dias registrados</p></section>';
   h+='<section class="panel"><div class="panel-head"><h2>Exportar</h2></div><p class="small">Gera um arquivo JSON com seus dados, que pode ser importado neste app em outra conta, outro dispositivo ou numa cópia hospedada por você.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="export" data-what="all">Exportar tudo</button><button class="btn" data-act="export" data-what="foods">Exportar só a base de alimentos</button></div></section></div>';
+  if(ONLINE) h+=garminPanel();
   h+='<section class="panel" style="margin-top:16px"><div class="panel-head"><h2>Importar</h2></div>';
   h+='<div class="field"><label for="imp-file">Arquivo exportado (.json)</label><input id="imp-file" type="file" accept="application/json,.json"></div>';
   h+='<div class="field"><label for="imp-text">Ou cole o conteúdo do arquivo</label><textarea id="imp-text" placeholder="{ &quot;app&quot;: &quot;diario-macros&quot;, … }"></textarea></div>';
@@ -1021,10 +1029,10 @@ function confirmBox(title,text,okLabel,onOk){
 /* --- Gasto total --- */
 function modalGet(){
   const day=getDay(UI.date);
-  openModal("Gasto total do dia",'<div class="field"><label for="g-v">Gasto energético total (kcal)</label><input id="g-v" inputmode="numeric" value="'+(day.gastoTotal??"")+'"><span class="hint">Use o total de calorias do dia do Garmin ou de outro dispositivo (TMB + atividades). Não some as calorias dos treinos: elas já estão incluídas.</span></div><div class="field"><label for="g-s">Fonte</label><input id="g-s" value="'+esc(day.gastoFonte||"Garmin")+'"></div>',
+  openModal("Gasto total do dia",'<div class="field"><label for="g-v">Gasto energético total (kcal)</label><input id="g-v" inputmode="numeric" value="'+(day.gastoTotal??"")+'"><span class="hint">Use o total de calorias do dia do Garmin ou de outro dispositivo (TMB + atividades). Não some as calorias dos treinos: elas já estão incluídas.'+(day.gastoAuto?' Este valor veio do Garmin; se você salvar um valor aqui, a sincronização deixa de alterá-lo.':'')+'</span></div><div class="field"><label for="g-s">Fonte</label><input id="g-s" value="'+esc(day.gastoFonte||"Garmin")+'"></div>',
   (day.gastoTotal?'<button class="btn danger" id="g-clear">Remover</button>':'')+'<button class="btn" data-act="close-modal">Cancelar</button><button class="btn primary" id="g-save">Salvar gasto</button>',r=>{
-    r.querySelector("#g-save").onclick=()=>{const v=num(r.querySelector("#g-v").value);if(!(v>500&&v<10000)){toast("Informe um gasto total entre 500 e 10.000 kcal.");return}day.gastoTotal=Math.round(v);day.gastoFonte=r.querySelector("#g-s").value.trim();closeModal();commitDay(day)};
-    const c=r.querySelector("#g-clear");if(c)c.onclick=()=>{day.gastoTotal=null;closeModal();commitDay(day)};
+    r.querySelector("#g-save").onclick=()=>{const v=num(r.querySelector("#g-v").value);if(!(v>500&&v<10000)){toast("Informe um gasto total entre 500 e 10.000 kcal.");return}day.gastoTotal=Math.round(v);day.gastoFonte=r.querySelector("#g-s").value.trim();day.gastoAuto=false;day.gastoParcial=false;closeModal();commitDay(day)};
+    const c=r.querySelector("#g-clear");if(c)c.onclick=()=>{day.gastoTotal=null;day.gastoAuto=false;day.gastoParcial=false;closeModal();commitDay(day)};
   });
 }
 
@@ -1184,7 +1192,7 @@ function modalActivity(id,date){
   date=date||UI.date;
   const day=getDay(date); const a=id?day.activities.find(x=>x.id===id):{id:newId("a"),type:"corrida",runType:"rodagem",zone:"Z2",durationMin:null,distanceKm:null,intensity:"moderada",notes:""};
   if(!a) return;
-  const body='<p class="small muted">'+esc(dateLabel(date))+(date>todayStr()?" · planejada":"")+'</p><div class="field"><label for="ac-t">Tipo</label><select id="ac-t">'+ACT_TYPES.map(([k,l])=>'<option value="'+k+'"'+(k===a.type?" selected":"")+'>'+l+'</option>').join("")+'</select></div><div id="ac-f"></div><div class="field"><label for="ac-n">Observações</label><input id="ac-n" value="'+esc(a.notes||"")+'"></div>';
+  const body='<p class="small muted">'+esc(dateLabel(date))+(date>todayStr()?" · planejada":"")+(a.source==="garmin"?" · importada do Garmin: confira o tipo de treino e a zona, estimados pela frequência cardíaca média":"")+'</p><div class="field"><label for="ac-t">Tipo</label><select id="ac-t">'+ACT_TYPES.map(([k,l])=>'<option value="'+k+'"'+(k===a.type?" selected":"")+'>'+l+'</option>').join("")+'</select></div><div id="ac-f"></div><div class="field"><label for="ac-n">Observações</label><input id="ac-n" value="'+esc(a.notes||"")+'"></div>';
   openModal(id?"Editar atividade":"Adicionar atividade",body,(id?'<button class="btn danger" id="ac-del">Excluir</button>':'')+'<button class="btn" data-act="close-modal">Cancelar</button><button class="btn primary" id="ac-save">Salvar atividade</button>',r=>{
     const g=s=>r.querySelector(s);
     const fields=()=>{
@@ -1200,13 +1208,13 @@ function modalActivity(id,date){
     g("#ac-t").onchange=fields;fields();
     g("#ac-save").onclick=()=>{
       const t=g("#ac-t").value;
-      const na={id:a.id,type:t,notes:g("#ac-n").value.trim()};
+      const na=Object.assign({},a,{type:t,notes:g("#ac-n").value.trim()});["durationMin","distanceKm","runType","zone","intensity"].forEach(k=>delete na[k]);
       if(t!=="descanso"){na.durationMin=num(g("#ac-d").value);const km=g("#ac-km");if(km)na.distanceKm=num(km.value);if(t==="corrida"){na.runType=g("#ac-rt").value;na.zone=g("#ac-z").value}else na.intensity=g("#ac-i").value;
         if(!(na.durationMin>0)&&!(na.distanceKm>0)){toast("Informe a duração (ou a distância, para corrida).");return}}
       day.activities=id?day.activities.map(x=>x.id===id?na:x):[...day.activities,na];
       closeModal();commitDay(day);
     };
-    const d=g("#ac-del");if(d)d.onclick=()=>{day.activities=day.activities.filter(x=>x.id!==id);closeModal();commitDay(day)};
+    const d=g("#ac-del");if(d)d.onclick=()=>{if(a.garminId)day.garminIgnorados=[...(day.garminIgnorados||[]),String(a.garminId)];day.activities=day.activities.filter(x=>x.id!==id);closeModal();commitDay(day)};
   });
 }
 
@@ -1432,6 +1440,161 @@ function modalOFF(term,meal){
   });
 }
 
+
+/* ===== Garmin Connect (API Pessoal) — somente fora do Claude ===== */
+const GKEY="diario-macros.garmin";
+const G_HOST="https://personal.connectapi.garmin.com";
+let G_SYNCING=false;
+function gGet(){try{return JSON.parse(localStorage.getItem(GKEY))||{}}catch(e){return {}}}
+function gSet(o){try{localStorage.setItem(GKEY,JSON.stringify(o))}catch(e){}}
+function hhmm(ts){if(!ts)return"";const d=new Date(ts);return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")}
+function gBase(g){return (g.proxy||"").trim().replace(/\/+$/,"")||G_HOST}
+function gErr(kind,status){const e=new Error(kind);e.kind=kind;e.status=status||null;return e}
+function gErrMsg(e){
+  const k=e&&e.kind;
+  if(k==="network") return "O app não conseguiu falar com o Garmin. Se a internet está funcionando, o Garmin provavelmente bloqueia a conexão direta do navegador: configure o intermediário (veja o guia, seção “Garmin”).";
+  if(k==="auth") return "A chave foi recusada pelo Garmin. Confira se copiou a chave inteira ou crie uma nova no Garmin Connect.";
+  if(k==="rate") return "O Garmin pediu uma pausa nas consultas. Tente de novo em alguns minutos.";
+  return "O Garmin respondeu com erro"+(e&&e.status?" (código "+e.status+")":"")+". Tente de novo mais tarde.";
+}
+async function gFetch(g,path,opts){
+  try{return await fetch(gBase(g)+path,Object.assign({cache:"no-store"},opts))}
+  catch(e){throw gErr("network")}
+}
+async function gToken(g,force){
+  if(!force && g.token && Date.now()-(g.tokenAt||0) < 23*3600e3) return g.token;
+  const r=await gFetch(g,"/personalapitoken-service/personal-api/personal-api-key/token",{method:"POST",headers:{Authorization:"ApiKey "+g.key,Accept:"*/*"}});
+  if(r.status===401||r.status===403) throw gErr("auth",r.status);
+  if(r.status===429) throw gErr("rate",429);
+  if(!r.ok) throw gErr("http",r.status);
+  let t=(await r.text()).trim();
+  if(t.startsWith("{")){try{const j=JSON.parse(t);t=j.access_token||j.accessToken||j.token||""}catch(e){t=""}}
+  else if(t.startsWith('"')){try{t=JSON.parse(t)}catch(e){}}
+  if(!t) throw gErr("http",r.status);
+  g.token=t; g.tokenAt=Date.now(); gSet(g); return t;
+}
+async function gJson(g,path,retry){
+  const tok=await gToken(g,false);
+  const r=await gFetch(g,path,{headers:{Authorization:"Bearer "+tok,Accept:"*/*"}});
+  if(r.status===401 && retry!==false){g.token=null;gSet(g);return gJson(g,path,false)}
+  if(r.status===204) return null;
+  if(r.status===429) throw gErr("rate",429);
+  if(r.status===401||r.status===403) throw gErr("auth",r.status);
+  if(!r.ok) throw gErr("http",r.status);
+  const t=await r.text(); if(!t.trim()) return null;
+  try{return JSON.parse(t)}catch(e){return null}
+}
+function gZones(z){
+  const arr=Array.isArray(z)?z:z?[z]:[];
+  const pick=arr.find(x=>/run/i.test(String(x.sport||"")))||arr.find(x=>/default|generic/i.test(String(x.sport||"")))||arr[0];
+  if(!pick) return null;
+  const f=[pick.zone1Floor,pick.zone2Floor,pick.zone3Floor,pick.zone4Floor,pick.zone5Floor].map(Number);
+  return f.every(v=>v>0)?f:null;
+}
+function gZoneFor(hr,f){if(!f||!(hr>0))return"";let z=1;for(let i=0;i<5;i++)if(hr>=f[i])z=i+1;return "Z"+z}
+function gType(k){
+  k=String(k||"").toLowerCase();
+  if(/run/.test(k)) return "corrida";
+  if(/strength|weight|gym|fitness_equipment/.test(k)) return "musculacao";
+  if(/walk|hik/.test(k)) return "caminhada";
+  if(/cycl|bik|ride|spin/.test(k)) return "ciclismo";
+  if(/swim/.test(k)) return "natacao";
+  return "outra";
+}
+function gMapActivity(it,zones){
+  const date=String(it.startTimeLocal||"").slice(0,10);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||it.activityId==null) return null;
+  const tk=it.activityType&&(it.activityType.typeKey||it.activityType.key);
+  const type=gType(tk);
+  const secs=Number(it.duration)>0?Number(it.duration):Number(it.movingDuration)>0?Number(it.movingDuration):0;
+  const min=secs>0?Math.round(secs/60):null;
+  const km=Number(it.distance)>0?Math.round(Number(it.distance)/100)/10:null;
+  const hr=Number(it.averageHR)>0?Math.round(Number(it.averageHR)):null;
+  const zone=gZoneFor(hr,zones);
+  const a={id:newId("a"),type,source:"garmin",garminId:String(it.activityId),durationMin:min,notes:String(it.activityName||"").slice(0,120)};
+  if(km&&["corrida","caminhada","ciclismo","natacao"].includes(type)) a.distanceKm=km;
+  if(type==="corrida"){a.zone=zone;a.runType=(min>=90||km>=18)?"longo":zone==="Z1"?"regenerativo":zone==="Z2"?"rodagem":"outro"}
+  else if(type==="musculacao") a.intensity=(zone==="Z4"||zone==="Z5")?"intensa":"moderada"; /* FC média subestima o esforço na musculação */
+  else a.intensity=zone?({Z1:"leve",Z2:"leve",Z3:"moderada",Z4:"intensa",Z5:"intensa"}[zone]):"moderada";
+  if(hr) a.hr=hr;
+  if(Number(it.calories)>0) a.kcalRelogio=Math.round(Number(it.calories));
+  if(!(a.durationMin>0)&&!(a.distanceKm>0)) return null;
+  return {date,a};
+}
+async function garminSync(manual){
+  const g=gGet(); if(!ONLINE||!g.key||G_SYNCING) return null;
+  G_SYNCING=true; render();
+  const today=todayStr(); const res={acts:0,days:0};
+  try{
+    let zones=null;
+    try{zones=gZones(await gJson(g,"/biometric-service/heartRateZones/v2"))}catch(e){if(e.kind!=="http")throw e}
+    const from=addDays(today,-7);
+    const list=await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+from+"&endDate="+today);
+    const known=new Set();
+    for(const d of Object.values(S.days)){for(const a of d.activities||[]) if(a.garminId) known.add(String(a.garminId)); for(const x of d.garminIgnorados||[]) known.add(String(x))}
+    const byDay={};
+    for(const it of (Array.isArray(list)?list:[])){
+      if(it.parentId) continue;
+      if(known.has(String(it.activityId))) continue;
+      const m=gMapActivity(it,zones); if(!m) continue;
+      (byDay[m.date]||(byDay[m.date]=[])).push(m.a);
+    }
+    for(const d of Object.keys(byDay)){const day=getDay(d); for(const a of byDay[d]){day.activities.push(a);res.acts++} await commitDay(day)}
+    for(let i=7;i>=0;i--){
+      const d=addDays(today,-i);
+      const sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+d);
+      const kcal=sm?Number(sm.totalKilocalories):NaN;
+      if(!(kcal>500&&kcal<10000)) continue;
+      const cur=S.days[d];
+      if(cur && cur.gastoTotal>0 && !cur.gastoAuto) continue;
+      const partial=d===today;
+      if(cur && cur.gastoAuto && cur.gastoTotal===Math.round(kcal) && !!cur.gastoParcial===partial) continue;
+      const day=getDay(d); day.gastoTotal=Math.round(kcal); day.gastoAuto=true; day.gastoParcial=partial; day.gastoFonte="Garmin (automático)"; day.gastoAt=Date.now();
+      await commitDay(day); res.days++;
+    }
+    g.lastSync=Date.now(); g.lastError=null; g.lastResult=res; gSet(g);
+    if(manual) toast("Garmin atualizado: "+res.acts+" atividade(s) nova(s), "+res.days+" dia(s) de gasto atualizado(s).");
+  }catch(e){
+    g.lastError={kind:e.kind||"http",status:e.status||null,at:Date.now()}; gSet(g);
+    if(manual) toast(gErrMsg(e));
+  }finally{G_SYNCING=false; render()}
+  return res;
+}
+function garminAuto(){const g=gGet(); if(ONLINE&&g.key&&Date.now()-(g.lastSync||0)>15*60e3) garminSync(false)}
+function garminPanel(){
+  const g=gGet();
+  let h='<section class="panel" style="margin-top:16px"><div class="panel-head"><h2>Garmin Connect</h2>'+(g.key?'<span class="small muted">chave salva neste aparelho</span>':'')+'</div>';
+  if(!g.key){
+    h+='<p class="small">Cole aqui a Chave de API Pessoal criada no Garmin Connect (Configurações → Chave de API Pessoal). O app passa a trazer sozinho seus treinos e o gasto total de cada dia sempre que você abrir o app.</p>';
+    h+='<div class="field"><label for="gk-key">Chave de API Pessoal</label><input id="gk-key" type="password" autocomplete="off" spellcheck="false"></div>';
+  } else {
+    h+='<p class="small">'+(g.lastSync?'Última sincronização: '+esc(fullDate(ymd(new Date(g.lastSync))))+' às '+esc(hhmm(g.lastSync))+(g.lastResult?' · '+g.lastResult.acts+' atividade(s) nova(s), '+g.lastResult.days+' dia(s) de gasto atualizado(s)':''):'Ainda não sincronizado.')+'</p>';
+    if(g.lastError) h+='<div class="alert"><b>Falha na última tentativa ('+esc(hhmm(g.lastError.at))+')</b>'+esc(gErrMsg(g.lastError))+'</div>';
+  }
+  h+='<details style="margin:8px 0"'+(g.proxy?" open":"")+'><summary class="small">Intermediário (só se o teste pedir)</summary><div class="field" style="margin-top:8px"><label for="gk-proxy">Endereço do intermediário</label><input id="gk-proxy" placeholder="https://garmin-ponte.seu-usuario.workers.dev" value="'+esc(g.proxy||"")+'"><span class="hint">Deixe em branco para conectar direto ao Garmin.</span></div></details>';
+  h+='<div style="display:flex;gap:8px;flex-wrap:wrap">'+(g.key?'<button class="btn primary" data-act="garmin-sync"'+(G_SYNCING?" disabled":"")+'>'+(G_SYNCING?"Sincronizando…":"Sincronizar agora")+'</button><button class="btn" data-act="garmin-test">Testar conexão</button><button class="btn" data-act="garmin-save-proxy">Salvar intermediário</button><button class="btn danger" data-act="garmin-remove">Remover chave</button>':'<button class="btn primary" data-act="garmin-save">Salvar e testar</button>')+'</div>';
+  h+='<p id="gk-msg" class="'+(UI.gMsg&&!UI.gMsg.ok?"err":"small")+'" style="margin-top:10px">'+esc(UI.gMsg?UI.gMsg.text:"")+'</p>';
+  h+='<p class="note">A chave fica só neste aparelho: não vai para o GitHub nem para os arquivos exportados. Treinos importados podem ser editados ou excluídos (os excluídos não voltam). Um gasto que você digitar à mão nunca é substituído pelo Garmin. As calorias de cada treino aparecem só como informação, porque já estão dentro do gasto total.</p></section>';
+  return h;
+}
+async function garminTest(){
+  const g=gGet(); const msg=$("#gk-msg"); if(!g.key) return;
+  UI.gMsg={ok:true,text:"Testando…"}; if(msg){msg.className="small";msg.textContent="Testando…"}
+  try{
+    await gToken(g,true);
+    const sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+todayStr());
+    const list=await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+addDays(todayStr(),-7)+"&endDate="+todayStr());
+    const kcal=sm&&Number(sm.totalKilocalories);
+    const txt="Conexão funcionando. Gasto de hoje até agora: "+(kcal>0?fmtN(kcal)+" kcal":"sem dado ainda")+". Atividades nos últimos 7 dias: "+(Array.isArray(list)?list.length:0)+".";
+    UI.gMsg={ok:true,text:txt}; const m=$("#gk-msg"); if(m){m.className="small";m.textContent=txt}
+    toast("Conexão com o Garmin funcionando.");
+    return true;
+  }catch(e){
+    UI.gMsg={ok:false,text:gErrMsg(e)}; const m=$("#gk-msg"); if(m){m.className="err";m.textContent=UI.gMsg.text}
+    return false;
+  }
+}
+
 /* ===== App instalável (somente fora do Claude) ===== */
 function setupInstallable(){
   if(!ONLINE) return;
@@ -1530,6 +1693,11 @@ const ACT={
   "copy-rec":()=>{const r=recommend(ctx(),todayStr());if(!r.ok)return;S.profile.targets={kcal:r.kcal,p:r.p,c:r.c,f:r.f};S.profile.targetsMode="fixed";commitProfile();toast("Metas fixas atualizadas.")},
   "export":b=>doExport(b.dataset.what),
   "add-race":()=>modalRace(null),
+  "garmin-sync":()=>garminSync(true),
+  "garmin-test":()=>garminTest(),
+  "garmin-save":async()=>{const k=($("#gk-key")||{}).value||"";const key=k.trim();if(key.length<10){toast("Cole a chave completa.");return}const g={key,proxy:(($("#gk-proxy")||{}).value||"").trim()};gSet(g);render();if(await garminTest())garminSync(true)},
+  "garmin-save-proxy":()=>{const g=gGet();g.proxy=(($("#gk-proxy")||{}).value||"").trim();g.token=null;gSet(g);toast("Intermediário salvo.");render()},
+  "garmin-remove":()=>confirmBox("Remover chave do Garmin","Remover a chave deste aparelho? Os treinos e gastos já importados continuam no app. Para invalidar a chave de vez, exclua-a também no Garmin Connect.","Remover",()=>{localStorage.removeItem(GKEY);UI.gMsg=null;render();toast("Chave removida.")}),
   "edit-race":b=>modalRace(b.dataset.id),
   "chat-start":()=>chatSend(""),
   "chat-send":()=>{const i=$("#chat-in");const v=(i?i.value:UI.chatInput).trim();if(v)chatSend(v)},
@@ -1566,6 +1734,7 @@ document.addEventListener("input",e=>{
 
 setupInstallable();
 Store.init();
+if(ONLINE){setTimeout(garminAuto,1200);document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")garminAuto()})}
 </script>
 </body>
 </html>
