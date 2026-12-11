@@ -1449,13 +1449,14 @@ function gGet(){try{return JSON.parse(localStorage.getItem(GKEY))||{}}catch(e){r
 function gSet(o){try{localStorage.setItem(GKEY,JSON.stringify(o))}catch(e){}}
 function hhmm(ts){if(!ts)return"";const d=new Date(ts);return String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")}
 function gBase(g){return (g.proxy||"").trim().replace(/\/+$/,"")||G_HOST}
-function gErr(kind,status){const e=new Error(kind);e.kind=kind;e.status=status||null;return e}
+function gErr(kind,status,detail){const e=new Error(kind);e.kind=kind;e.status=status||null;e.detail=detail||"";return e}
+async function gDetail(r){try{return (await r.text()).replace(/\s+/g," ").trim().slice(0,180)}catch(e){return ""}}
 function gErrMsg(e){
   const k=e&&e.kind;
   if(k==="network") return "O app não conseguiu falar com o Garmin. Se a internet está funcionando, o Garmin provavelmente bloqueia a conexão direta do navegador: configure o intermediário (veja o guia, seção “Garmin”).";
   if(k==="auth") return "A chave foi recusada pelo Garmin. Confira se copiou a chave inteira ou crie uma nova no Garmin Connect.";
   if(k==="rate") return "O Garmin pediu uma pausa nas consultas. Tente de novo em alguns minutos.";
-  return "O Garmin respondeu com erro"+(e&&e.status?" (código "+e.status+")":"")+". Tente de novo mais tarde.";
+  return "O Garmin respondeu com erro"+(e&&e.status?" (código "+e.status+")":"")+(e&&e.detail?": "+e.detail:"")+".";
 }
 async function gFetch(g,path,opts){
   try{return await fetch(gBase(g)+path,Object.assign({cache:"no-store"},opts))}
@@ -1466,7 +1467,7 @@ async function gToken(g,force){
   const r=await gFetch(g,"/personalapitoken-service/personal-api/personal-api-key/token",{method:"POST",headers:{Authorization:"ApiKey "+g.key,Accept:"*/*"}});
   if(r.status===401||r.status===403) throw gErr("auth",r.status);
   if(r.status===429) throw gErr("rate",429);
-  if(!r.ok) throw gErr("http",r.status);
+  if(!r.ok) throw gErr("http",r.status,await gDetail(r));
   let t=(await r.text()).trim();
   if(t.startsWith("{")){try{const j=JSON.parse(t);t=j.access_token||j.accessToken||j.token||""}catch(e){t=""}}
   else if(t.startsWith('"')){try{t=JSON.parse(t)}catch(e){}}
@@ -1480,9 +1481,17 @@ async function gJson(g,path,retry){
   if(r.status===204) return null;
   if(r.status===429) throw gErr("rate",429);
   if(r.status===401||r.status===403) throw gErr("auth",r.status);
-  if(!r.ok) throw gErr("http",r.status);
+  if(!r.ok) throw gErr("http",r.status,await gDetail(r));
   const t=await r.text(); if(!t.trim()) return null;
   try{return JSON.parse(t)}catch(e){return null}
+}
+async function gActivities(g,from,to){
+  try{return await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+from+"&endDate="+to)}
+  catch(e){
+    if(e.kind!=="http"||e.status!==400) throw e;
+    const all=await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=30");
+    return (Array.isArray(all)?all:[]).filter(it=>{const d=String(it.startTimeLocal||"").slice(0,10);return d>=from&&d<=to});
+  }
 }
 function gZones(z){
   const arr=Array.isArray(z)?z:z?[z]:[];
@@ -1529,7 +1538,7 @@ async function garminSync(manual){
     let zones=null;
     try{zones=gZones(await gJson(g,"/biometric-service/heartRateZones/v2"))}catch(e){if(e.kind!=="http")throw e}
     const from=addDays(today,-7);
-    const list=await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+from+"&endDate="+today);
+    const list=await gActivities(g,from,today);
     const known=new Set();
     for(const d of Object.values(S.days)){for(const a of d.activities||[]) if(a.garminId) known.add(String(a.garminId)); for(const x of d.garminIgnorados||[]) known.add(String(x))}
     const byDay={};
@@ -1542,7 +1551,7 @@ async function garminSync(manual){
     for(const d of Object.keys(byDay)){const day=getDay(d); for(const a of byDay[d]){day.activities.push(a);res.acts++} await commitDay(day)}
     for(let i=7;i>=0;i--){
       const d=addDays(today,-i);
-      const sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+d);
+      let sm=null; try{sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+d)}catch(e){if(e.kind==="http"&&e.status===400) continue; throw e}
       const kcal=sm?Number(sm.totalKilocalories):NaN;
       if(!(kcal>500&&kcal<10000)) continue;
       const cur=S.days[d];
@@ -1573,26 +1582,21 @@ function garminPanel(){
   }
   h+='<details style="margin:8px 0"'+(g.proxy?" open":"")+'><summary class="small">Intermediário (só se o teste pedir)</summary><div class="field" style="margin-top:8px"><label for="gk-proxy">Endereço do intermediário</label><input id="gk-proxy" placeholder="https://garmin-ponte.seu-usuario.workers.dev" value="'+esc(g.proxy||"")+'"><span class="hint">Deixe em branco para conectar direto ao Garmin.</span></div></details>';
   h+='<div style="display:flex;gap:8px;flex-wrap:wrap">'+(g.key?'<button class="btn primary" data-act="garmin-sync"'+(G_SYNCING?" disabled":"")+'>'+(G_SYNCING?"Sincronizando…":"Sincronizar agora")+'</button><button class="btn" data-act="garmin-test">Testar conexão</button><button class="btn" data-act="garmin-save-proxy">Salvar intermediário</button><button class="btn danger" data-act="garmin-remove">Remover chave</button>':'<button class="btn primary" data-act="garmin-save">Salvar e testar</button>')+'</div>';
-  h+='<p id="gk-msg" class="'+(UI.gMsg&&!UI.gMsg.ok?"err":"small")+'" style="margin-top:10px">'+esc(UI.gMsg?UI.gMsg.text:"")+'</p>';
+  h+='<p id="gk-msg" class="'+(UI.gMsg&&!UI.gMsg.ok?"err":"small")+'" style="margin-top:10px;white-space:pre-line">'+esc(UI.gMsg?UI.gMsg.text:"")+'</p>';
   h+='<p class="note">A chave fica só neste aparelho: não vai para o GitHub nem para os arquivos exportados. Treinos importados podem ser editados ou excluídos (os excluídos não voltam). Um gasto que você digitar à mão nunca é substituído pelo Garmin. As calorias de cada treino aparecem só como informação, porque já estão dentro do gasto total.</p></section>';
   return h;
 }
 async function garminTest(){
-  const g=gGet(); const msg=$("#gk-msg"); if(!g.key) return;
-  UI.gMsg={ok:true,text:"Testando…"}; if(msg){msg.className="small";msg.textContent="Testando…"}
-  try{
-    await gToken(g,true);
-    const sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+todayStr());
-    const list=await gJson(g,"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+addDays(todayStr(),-7)+"&endDate="+todayStr());
-    const kcal=sm&&Number(sm.totalKilocalories);
-    const txt="Conexão funcionando. Gasto de hoje até agora: "+(kcal>0?fmtN(kcal)+" kcal":"sem dado ainda")+". Atividades nos últimos 7 dias: "+(Array.isArray(list)?list.length:0)+".";
-    UI.gMsg={ok:true,text:txt}; const m=$("#gk-msg"); if(m){m.className="small";m.textContent=txt}
-    toast("Conexão com o Garmin funcionando.");
-    return true;
-  }catch(e){
-    UI.gMsg={ok:false,text:gErrMsg(e)}; const m=$("#gk-msg"); if(m){m.className="err";m.textContent=UI.gMsg.text}
-    return false;
-  }
+  const g=gGet(); if(!g.key) return false;
+  const lines=[]; let ok=true;
+  const show=()=>{UI.gMsg={ok,text:lines.join("\n")};const m=$("#gk-msg");if(m){m.className=ok?"small":"err";m.style.whiteSpace="pre-line";m.textContent=UI.gMsg.text}};
+  lines.push("Usando: "+(g.proxy?"intermediário "+gBase(g):"conexão direta")); lines.push("Testando…"); show(); lines.pop();
+  const step=async(label,fn)=>{try{const v=await fn();lines.push("✓ "+label+(v?": "+v:""));show();return true}catch(e){ok=false;lines.push("✗ "+label+" — "+gErrMsg(e));show();return false}};
+  if(!await step("1. Chave aceita pelo Garmin",async()=>{await gToken(g,true);return ""})) return false;
+  await step("2. Gasto total de hoje",async()=>{const sm=await gJson(g,"/usersummary-service/usersummary/daily?calendarDate="+todayStr());const k=sm&&Number(sm.totalKilocalories);return k>0?fmtN(k)+" kcal até agora":"sem dado ainda"});
+  await step("3. Treinos dos últimos 7 dias",async()=>{const l=await gActivities(g,addDays(todayStr(),-7),todayStr());return (Array.isArray(l)?l.length:0)+" encontrado(s)"});
+  if(ok) toast("Conexão com o Garmin funcionando.");
+  return ok;
 }
 
 /* ===== App instalável (somente fora do Claude) ===== */
