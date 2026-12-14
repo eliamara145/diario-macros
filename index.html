@@ -1622,7 +1622,10 @@ async function gFromAtalho(text){
   const d=gParseAtalho(text);
   if(!d){toast("O conteúdo copiado não veio do atalho do Garmin. Rode o atalho e tente de novo.");return false}
   const okSum=r=>r&&Number(r.totalKilocalories)>0;
-  const acts=d.treinos.filter(t=>t&&t.activityId!=null);
+  const desde=addDays(todayStr(),-8);
+  const actsAll=d.treinos.filter(t=>t&&t.activityId!=null);
+  const acts=actsAll.filter(t=>String(t.startTimeLocal||"").slice(0,10)>=desde);
+  const recebidos=new Set(acts.map(t=>String(t.activityId))).size;
   const errObj=[d.rHoje,d.rOntem,...d.treinos].find(x=>x&&(x.error||x.message)&&!x.activityId&&!x.totalKilocalories);
   if(!okSum(d.rHoje)&&!okSum(d.rOntem)&&!acts.length){
     const g=gGet(); g.lastError={kind:"atalho",detail:errObj?String(errObj.error||errObj.message).slice(0,160):"",at:Date.now()}; gSet(g); render();
@@ -1633,8 +1636,11 @@ async function gFromAtalho(text){
   if(okSum(d.rOntem)) summaries.push({date:String(d.rOntem.calendarDate||d.ontem||"").slice(0,10),kcal:d.rOntem.totalKilocalories});
   if(okSum(d.rHoje)) summaries.push({date:String(d.rHoje.calendarDate||d.hoje||"").slice(0,10),kcal:d.rHoje.totalKilocalories});
   const res=await gApply(acts,gZones(d.zonas.filter(z=>z&&z.zone1Floor!=null)),summaries);
+  res.recebidos=recebidos;
+  const manual=summaries.filter(x=>{const c=S.days[x.date];return c&&c.gastoTotal>0&&!c.gastoAuto}).map(x=>shortDate(x.date));
+  res.aviso=(errObj?"o Garmin recusou um dos pedidos ("+String(errObj.error||errObj.message).slice(0,60)+")":"")+(manual.length?(errObj?"; ":"")+"gasto digitado à mão mantido em "+manual.join(" e "):"");
   const g=gGet(); g.lastSync=Date.now(); g.lastError=null; g.lastResult=res; g.via="atalho"; g.atalho=g.atalho||G_ATALHO_PADRAO; gSet(g);
-  toast("Garmin: "+res.acts+" treino(s) novo(s), "+res.days+" dia(s) de gasto atualizado(s).");
+  toast("Garmin enviou "+recebidos+" treino(s) dos últimos 7 dias ("+res.acts+" novo(s)) e o gasto de "+summaries.length+" dia(s)"+(res.aviso?" · "+res.aviso:"")+".");
   render(); return true;
 }
 function gRunAtalho(){
@@ -1642,7 +1648,8 @@ function gRunAtalho(){
   const hoje=todayStr(), ontem=addDays(hoje,-1), ini=addDays(hoje,-7);
   const urls=[G_HOST+"/usersummary-service/usersummary/daily?calendarDate="+hoje,
     G_HOST+"/usersummary-service/usersummary/daily?calendarDate="+ontem,
-    G_HOST+"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+ini+"&endDate="+hoje,
+    G_HOST+"/activitylist-service/activities/search/activities?start=0&limit=50&startDate="+ini+"&endDate="+addDays(hoje,1),
+    G_HOST+"/activitylist-service/activities/search/activities?start=0&limit=20",
     G_HOST+"/biometric-service/heartRateZones/v2"];
   g.atalho=nome; g.atalhoPedido=Date.now(); g.atalhoDatas=[hoje,ontem]; gSet(g);
   location.href="shortcuts://run-shortcut?name="+encodeURIComponent(nome)+"&input=text&text="+encodeURIComponent(urls.join("\n"));
@@ -1660,7 +1667,7 @@ function garminPanel(){
   let h='<section class="panel" style="margin-top:16px"><div class="panel-head"><h2>Garmin pelo atalho do iPhone</h2></div>';
   h+='<p class="small">O atalho “'+esc(g.atalho||G_ATALHO_PADRAO)+'” busca no Garmin, a partir do próprio celular, o gasto total de hoje e de ontem e os treinos dos últimos 7 dias, e copia tudo. Depois é só colar aqui.</p>';
   h+='<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="garmin-atalho">1. Buscar no Garmin</button><button class="btn" data-act="garmin-colar">2. Colar dados</button></div>';
-  if(g.via==="atalho"&&g.lastSync) h+='<p class="small" style="margin-top:8px">Último envio pelo atalho: '+esc(fullDate(ymd(new Date(g.lastSync))))+' às '+esc(hhmm(g.lastSync))+(g.lastResult?' · '+g.lastResult.acts+' treino(s) novo(s), '+g.lastResult.days+' dia(s) de gasto':'')+'.</p>';
+  if(g.via==="atalho"&&g.lastSync) h+='<p class="small" style="margin-top:8px">Último envio pelo atalho: '+esc(fullDate(ymd(new Date(g.lastSync))))+' às '+esc(hhmm(g.lastSync))+(g.lastResult?' · '+(g.lastResult.recebidos!=null?g.lastResult.recebidos+' treino(s) recebido(s), ':'')+g.lastResult.acts+' novo(s), '+g.lastResult.days+' dia(s) de gasto atualizado(s)'+(g.lastResult.aviso?' · '+esc(g.lastResult.aviso):''):'')+'.</p>';
   if(g.lastError&&g.lastError.kind==="atalho") h+='<div class="alert"><b>O último envio do atalho não trouxe dados</b>'+esc(g.lastError.detail?"Resposta do Garmin: "+g.lastError.detail:"Confira se o atalho rodou até o fim.")+'</div>';
   h+='<div class="field" style="margin-top:10px"><label for="ga-nome">Nome do atalho no app Atalhos</label><input id="ga-nome" data-gatalho="1" value="'+esc(g.atalho||G_ATALHO_PADRAO)+'"><span class="hint">Precisa ser idêntico ao nome que você deu ao atalho.</span></div></section>';
   h+='<section class="panel" style="margin-top:16px"><div class="panel-head"><h2>Garmin pela chave (conexão direta)</h2>'+(g.key?'<span class="small muted">chave salva neste aparelho</span>':'')+'</div>';
