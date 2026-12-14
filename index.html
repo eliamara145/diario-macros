@@ -1510,8 +1510,15 @@ function gType(k){
   if(/swim/.test(k)) return "natacao";
   return "outra";
 }
+function gActDate(it){
+  const v=it.startTimeLocal??it.startTimeGMT??it.startTime??it.beginTimestamp??it.startTimeInSeconds??it.date;
+  if(v==null) return "";
+  if(typeof v==="number"){const ms=v>1e12?v:v*1000;return ymd(new Date(ms))}
+  const str=String(v); if(/^\d{10,13}$/.test(str)){const n=Number(str);return ymd(new Date(n>1e12?n:n*1000))}
+  return str.slice(0,10);
+}
 function gMapActivity(it,zones){
-  const date=String(it.startTimeLocal||"").slice(0,10);
+  const date=gActDate(it);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||it.activityId==null) return null;
   const tk=it.activityType&&(it.activityType.typeKey||it.activityType.key);
   const type=gType(tk);
@@ -1584,6 +1591,7 @@ function garminAuto(){const g=gGet(); if(!ONLINE||!g.key) return; if(g.lastError
 
 /* ===== Atalho do iPhone: o atalho busca no Garmin e copia; o app cola ===== */
 const G_ATALHO_PADRAO="Garmin Diario";
+let gDiag=null;
 function gExtractJson(block){
   const t=String(block||"").trim(); if(!t) return [];
   try{const v=JSON.parse(t);return Array.isArray(v)?v:[v]}catch(e){}
@@ -1599,8 +1607,20 @@ function gExtractJson(block){
 function gParseAtalho(txt){
   txt=String(txt||"").replace(/\r/g,"");
   if(txt.indexOf("#DIARIO-MACROS-GARMIN")<0){
-    const objs=[]; const flat=v=>{if(Array.isArray(v))v.forEach(flat);else if(v&&typeof v==="object")objs.push(v)};
-    gExtractJson(txt).forEach(flat);
+    const objs=[];
+    const walk=(v,depth)=>{
+      if(depth>4||v==null) return;
+      if(Array.isArray(v)){v.forEach(x=>walk(x,depth+1));return}
+      if(typeof v!=="object") return;
+      if(v.activityId!=null||v.totalKilocalories!=null||v.zone1Floor!=null||v.error||v.message){objs.push(v);return}
+      if(v.calendarDate&&v.userProfileId!=null){objs.push(v);return}
+      let pushed=false; for(const k of Object.keys(v)){const x=v[k]; if(x&&typeof x==="object"){walk(x,depth+1);pushed=true}}
+      if(!pushed) objs.push(v);
+    };
+    const top=gExtractJson(txt);
+    top.forEach(x=>walk(x,0));
+    const desc=x=>Array.isArray(x)?"lista com "+x.length+" item(ns)"+(x[0]&&typeof x[0]==="object"?" (campos: "+Object.keys(x[0]).slice(0,6).join(", ")+")":""):(x&&typeof x==="object")?"objeto (campos: "+Object.keys(x).slice(0,6).join(", ")+")":typeof x;
+    gDiag={respostas:top.length,itens:top.slice(0,8).map(desc),texto:txt.length,inicio:top.length?"":txt.trim().slice(0,80)};
     if(!objs.length) return null;
     const sums=objs.filter(o=>o.totalKilocalories!=null||(o.calendarDate&&o.userProfileId!=null));
     const datas=(gGet().atalhoDatas)||[todayStr(),addDays(todayStr(),-1)];
@@ -1624,7 +1644,7 @@ async function gFromAtalho(text){
   const okSum=r=>r&&Number(r.totalKilocalories)>0;
   const desde=addDays(todayStr(),-8);
   const actsAll=d.treinos.filter(t=>t&&t.activityId!=null);
-  const acts=actsAll.filter(t=>String(t.startTimeLocal||"").slice(0,10)>=desde);
+  const acts=actsAll.filter(t=>gActDate(t)>=desde);
   const recebidos=new Set(acts.map(t=>String(t.activityId))).size;
   const errObj=[d.rHoje,d.rOntem,...d.treinos].find(x=>x&&(x.error||x.message)&&!x.activityId&&!x.totalKilocalories);
   if(!okSum(d.rHoje)&&!okSum(d.rOntem)&&!acts.length){
@@ -1636,7 +1656,7 @@ async function gFromAtalho(text){
   if(okSum(d.rOntem)) summaries.push({date:String(d.rOntem.calendarDate||d.ontem||"").slice(0,10),kcal:d.rOntem.totalKilocalories});
   if(okSum(d.rHoje)) summaries.push({date:String(d.rHoje.calendarDate||d.hoje||"").slice(0,10),kcal:d.rHoje.totalKilocalories});
   const res=await gApply(acts,gZones(d.zonas.filter(z=>z&&z.zone1Floor!=null)),summaries);
-  res.recebidos=recebidos;
+  res.recebidos=recebidos; res.diag=gDiag;
   const manual=summaries.filter(x=>{const c=S.days[x.date];return c&&c.gastoTotal>0&&!c.gastoAuto}).map(x=>shortDate(x.date));
   res.aviso=(errObj?"o Garmin recusou um dos pedidos ("+String(errObj.error||errObj.message).slice(0,60)+")":"")+(manual.length?(errObj?"; ":"")+"gasto digitado à mão mantido em "+manual.join(" e "):"");
   const g=gGet(); g.lastSync=Date.now(); g.lastError=null; g.lastResult=res; g.via="atalho"; g.atalho=g.atalho||G_ATALHO_PADRAO; gSet(g);
@@ -1668,6 +1688,7 @@ function garminPanel(){
   h+='<p class="small">O atalho “'+esc(g.atalho||G_ATALHO_PADRAO)+'” busca no Garmin, a partir do próprio celular, o gasto total de hoje e de ontem e os treinos dos últimos 7 dias, e copia tudo. Depois é só colar aqui.</p>';
   h+='<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="garmin-atalho">1. Buscar no Garmin</button><button class="btn" data-act="garmin-colar">2. Colar dados</button></div>';
   if(g.via==="atalho"&&g.lastSync) h+='<p class="small" style="margin-top:8px">Último envio pelo atalho: '+esc(fullDate(ymd(new Date(g.lastSync))))+' às '+esc(hhmm(g.lastSync))+(g.lastResult?' · '+(g.lastResult.recebidos!=null?g.lastResult.recebidos+' treino(s) recebido(s), ':'')+g.lastResult.acts+' novo(s), '+g.lastResult.days+' dia(s) de gasto atualizado(s)'+(g.lastResult.aviso?' · '+esc(g.lastResult.aviso):''):'')+'.</p>';
+  if(g.via==="atalho"&&g.lastResult&&g.lastResult.diag){const dg=g.lastResult.diag;h+='<details style="margin-top:6px"><summary class="small">Detalhes técnicos do último envio</summary><p class="tiny muted" style="margin-top:6px">'+dg.respostas+' resposta(s) do Garmin, '+dg.texto+' caracteres.<br>'+dg.itens.map((x,i)=>esc((i+1)+". "+x)).join("<br>")+(dg.inicio?'<br>Início do texto: '+esc(dg.inicio):'')+'</p></details>'}
   if(g.lastError&&g.lastError.kind==="atalho") h+='<div class="alert"><b>O último envio do atalho não trouxe dados</b>'+esc(g.lastError.detail?"Resposta do Garmin: "+g.lastError.detail:"Confira se o atalho rodou até o fim.")+'</div>';
   h+='<div class="field" style="margin-top:10px"><label for="ga-nome">Nome do atalho no app Atalhos</label><input id="ga-nome" data-gatalho="1" value="'+esc(g.atalho||G_ATALHO_PADRAO)+'"><span class="hint">Precisa ser idêntico ao nome que você deu ao atalho.</span></div></section>';
   h+='<section class="panel" style="margin-top:16px"><div class="panel-head"><h2>Garmin pela chave (conexão direta)</h2>'+(g.key?'<span class="small muted">chave salva neste aparelho</span>':'')+'</div>';
